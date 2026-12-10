@@ -27,10 +27,10 @@ Ligne `vitesse_motorisee` de `attributs_info_bike_WIP.xlsx` : classe `securite`,
 Pour chaque arête du graphe vélo, la **route de référence est l'arête elle-même** (le cycliste roule dessus, y compris sur une bande ou un contresens). Les règles s'appliquent dans cet ordre, chacune écrasant la précédente :
 
 1. **Base** : milieu de l'arête dans la tache urbaine dilatée → 50 km/h, sinon 80 km/h (`vitesse_type = zone`).
-2. **Type de route** sans tag : `living_street` 20, `residential` 30, `service` 30 km/h (`type_inferred`).
+2. **Type de route** sans tag : `living_street` 20, `residential` 30, `service` 30, `track` 10 km/h (`type_inferred`). Depuis le 08.12.2026, `track` est traité ici : un tag explicite (étapes 3 et 4) l'emporte sur les 10 km/h.
 3. **Tag de zone OSM** (`osm_zone_tag`).
 4. **`maxspeed` numérique** : la plus élevée des valeurs générale / sens aller / sens retour (`osm_tag`).
-5. **Cas particuliers** : `track` → 10 km/h ; voies dessinées à part → 0 km/h (`no_car`).
+5. **Voies sans voiture** : voies dessinées à part → 0 km/h (`no_car`), même avec un `maxspeed` (qui concerne alors les vélos).
 
 Différence avec la marche : pour un piéton, un trottoir prend la vitesse de la **chaussée voisine** (`adj_highway`, `speed_ctx_kmh` de `0_1`). Pour le vélo, il n'y a pas de recherche de route voisine ; une voie cyclable séparée est « sans voiture ».
 

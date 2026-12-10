@@ -30,7 +30,8 @@ Ligne `coupure` de `attributs_info_bike_WIP.xlsx` : classe `infrastructure`, `so
 |---|---|---|
 | Graphe networkx | non utilisé : traitement géométrique (index spatial) | la méthode n'a besoin que de géométrie ; seules 43 % des extrémités de la couche sont partagées, un graphe serait fragmenté |
 | Autoroutes, bretelles | ignorées | pas de donnée pertinente pour le vélo ; évite aussi la plupart des faux carrefours sur ouvrages dénivelés |
-| Ponts, tunnels | non traités | effet minoritaire une fois les autoroutes retirées |
+| Ponts, tunnels | tunnels traités depuis le 10.12 (voir §8) ; ponts non traités | un segment vélo en tunnel ne croise rien ; option « A » retenue (seul le segment vélo en tunnel est corrigé) |
+| Feux | ×0,75 sur l'intensité si un feu OSM est à moins de 10 m d'un point de croisement (10.12, voir §8) | traversée sécurisée ; compté une fois par segment |
 | État de la hiérarchie | champ `classe` (actuel) | `nature_chgmt` / `changement` (hiérarchie projetée) non utilisés |
 | Route du cycliste | morceau le plus colinéaire parmi |cos θ| ≥ 0,8 ; égalité → classe la plus intense | |
 | Aucun morceau colinéaire | classe 4 (hors hiérarchie) | le cycliste est sur un axe moins important que toute route classée |
@@ -94,6 +95,9 @@ Ensuite, comme tout attribut : `keep_nan` (pas de remplissage), min-max puis inv
 | `coupure_10_ecart` | écart de classe maximal (0 à 3) |
 | `coupure_10_classe_cycliste` | classe de la route du cycliste (1, 2, 3, ou 4 hors hiérarchie) |
 | `coupure_10_cos_cycliste` | colinéarité de la route retenue (NaN si hors hiérarchie) |
+| `coupure_10_sans_feux_tunnel` | intensité avant les règles feux et tunnels (10.12) |
+| `coupure_10_feu` | 1 si un feu est à moins de 10 m d'un point de croisement |
+| `coupure_10_tunnel` | 1 si le segment est en tunnel (`tunnel=yes`) → intensité 0 |
 
 `2_2` affiche après le calcul (section « Contrôle coupure ») : la répartition du nombre de branches, n_eff, la route du cycliste par classe (avec la part de segments croisés et coupés par plus intense), et la part des segments sans route colinéaire.
 
@@ -115,7 +119,7 @@ Calcul en ~10 s. 32 035 lignes de hiérarchie retenues (845 ignorées).
 
 ## 7. Limites connues
 
-- **Ponts et tunnels** : une primaire en viaduc au-dessus d'une voie verte compte comme coupure (les autoroutes étant retirées, c'est marginal). La coordonnée Z de la couche de hiérarchie vaut 0 partout : piste envisagée (25.11, non faite) = tags OSM `bridge` / `tunnel` / `layer` du segment vélo et des routes croisées, croisement ignoré si les niveaux diffèrent.
+- **Ponts et tunnels** (tunnels vélo corrigés le 10.12, voir §8 ; reste) : une primaire en viaduc au-dessus d'une voie verte compte comme coupure (les autoroutes étant retirées, c'est marginal). La coordonnée Z de la couche de hiérarchie vaut 0 partout : piste envisagée (25.11, non faite) = tags OSM `bridge` / `tunnel` / `layer` du segment vélo et des routes croisées, croisement ignoré si les niveaux diffèrent.
 - **Comptage par branches** : n dépend du découpage des lignes de la hiérarchie aux carrefours ; une route à chaussées séparées compte double.
 - **Maillage urbain** : depuis le 25.11, chaque carrefour entre tertiaires pénalise un peu (poids 0,2) ; le régler dans `COUPURE_POIDS_BRANCHE` si l'effet est trop fort.
 - **Segments voisins** : un même carrefour est compté pour les segments dont le rectangle le touche ; sans effet notable sur les moyennes par carreau.
@@ -125,3 +129,24 @@ Calcul en ~10 s. 32 035 lignes de hiérarchie retenues (845 ignorées).
 ## 8. Relancer
 
 `2_2` (au moins la section « Attributs dérivés » puis « Contrôle coupure ») → `3_1` → `3_2`.
+
+## 8. Tunnels et feux (10.12.2026)
+
+Code : `derive_coupure` (`derived_attributes.py`), bloc « TUNNELS ET FEUX ». Appliqué après le calcul de l'intensité et le NaN des giratoires.
+
+**Feux (traversée sécurisée).**
+- Nœuds OSM avec `highway=traffic_signals`, `crossing=traffic_signals` ou `crossing:signals=yes`, lus dans `osm_raw/GG_network.osm`. Cache : `attributs/GG/coupure/osm_feux.parquet` (5 814 nœuds ; à supprimer après une mise à jour du `.osm`).
+- Point de croisement d'une branche : point du morceau de route croisée le plus proche du segment vélo.
+- Si au moins un feu est à moins de 10 m (cercle) d'un des points de croisement du segment : intensité × 0,75. Une seule fois par segment, quel que soit le nombre de branches avec feux. Un segment sans coupure reste à 0.
+- Paramètres : `COUPURE_FEU_RAYON_M = 10`, `COUPURE_FEU_FACTEUR = 0.75`.
+
+**Tunnels.**
+- Ways OSM `highway=*` + `tunnel=yes` (même extraction et même cache que la pente : `attributs/GG/topographie/osm_ouvrages_ponts_tunnels.parquet`). `building_passage`, `covered`, etc. ne sont pas pris : ils sont au niveau de la rue.
+- Un segment vélo est en tunnel si au moins 50 % de sa longueur est à moins de 1,5 m du tunnel **et** s'il est orienté comme lui (angle ≤ 15°), pour ne pas prendre les rues qui passent au-dessus.
+- Intensité forcée à 0 (meilleur score après inversion), y compris si le segment était NaN à cause d'un giratoire au-dessus.
+- Paramètres : `COUPURE_TUNNEL_VALUES = {"yes"}`, `COUPURE_TUNNEL_BUFFER_M = 1.5`, `COUPURE_TUNNEL_MIN_SHARE = 0.5`, `COUPURE_TUNNEL_MAX_ANGLE = 15`.
+
+**Non traité (option A retenue) :** segments vélo sur un pont, et routes de la hiérarchie en tunnel ou en viaduc qui coupent en plan un segment à niveau.
+
+**Test (centre de Genève, 52 757 segments) :** 22 871 segments coupés, dont 2 879 avec feux (intensité moyenne de ces segments 0,41 → 0,30) ; 183 segments en tunnel, dont 69 avaient une intensité > 0.
+

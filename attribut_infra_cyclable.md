@@ -2,7 +2,7 @@
 
 Indice de cyclabilité (bike index), Grand Genève. État au **23.11.2026**, après les modifications des 19 et 23.11 dans `0_1`, `2_1` et `3_1`.
 
-`infra_cyclable` mesure le type d'aménagement cyclable du segment. Il est dans la classe **infrastructure**, avec `initial_weight = 0.5` et `class_weight = 0.5` (`attributs_info_bike_WIP.xlsx`), `buffer_size_GG = 2`, `how_GG = rectangle_weighted_mean`, `missing_value_strategy = zero_if_missing`.
+`infra_cyclable` mesure le type d'aménagement cyclable du segment. Il est dans la classe **infrastructure**, avec `initial_weight = 0.5` et `class_weight = 0.5` (`attributs_info_bike_WIP.xlsx`), `how_GG = edge_join` (depuis le 07.12.2026 ; avant : `rectangle_weighted_mean` avec `buffer_size_GG = 2`), `missing_value_strategy = zero_if_missing`.
 
 > Pour appliquer les modifications du 23.11, relancer : `0_1` → `2_1` → `2_2` → `3_1` → `3_2`. `1_0` n'est pas nécessaire : elles changent les classes, pas le réseau, et `step1_all_segments` (23.11, 9h26) contient déjà les `footway` ajoutés le 19.11.
 
@@ -44,6 +44,7 @@ Côtés de la rue : les valeurs de `cycleway`, `cycleway:left`, `cycleway:right`
 | 23.11 | `busway:*` et `bus:lanes` / `psv:lanes` → `partage_bus` | 24 depuis `bike_road` |
 | 23.11 | `opposite_lane` / `opposite_track` → `contresens` (0,5) | 20 depuis `bike_road` |
 | 25.11 | `bicycle=dismount` retiré du graphe vélo (comme `bicycle=no`) | ≈ 19 km d'arêtes orientées, surtout `pedestrian` (`bike_pedestrian_area`) et `path` (`partage`) |
+| 07.12 | Agrégation en `2_2` : `rectangle_weighted_mean` (±2 m) remplacé par `edge_join` (score de l'arête propre). La moyenne dans le rectangle mélangeait les arêtes voisines quasi parallèles (bretelle, chaussée en biais) : bande 0,7 → 0,49, bout de piste 1,0 → 0,31 ; environ 1,5 % des segments touchés, dont 31 segments équipés retirés à tort comme doublons parallèles en `3_1` | 0 km de classe changée ; valeurs par segment corrigées |
 
 ## 2. Fusion avec le schéma cyclable d'agglomération (`0_1`, cellules 25–26)
 
@@ -89,7 +90,7 @@ Ces routes gardent leur classe OSM (en général `bike_road`) et portent `schema
 | 3 | `0_1` | 26 | fusion avec le schéma cyclable, avec la garde sur les routes (§2) → `infra_cyclable` (classe), `infra_cyclable_source`, `schema_piste_ignoree` dans `bike_edges_graph` |
 | 4 | `1_0_Prepare_network` | — | segmentation (segments ≤ 50 m) → `step1_all_segments` (contient `highway` et `infra_cyclable`) |
 | 5 | `2_1_Filter_features_bike` | 43–44 | classe → score (`INFRA_SCORES`) ; classe inconnue → 0 ; affiche la couverture par classe (km et % du réseau vélo, chaque voie comptée une fois) |
-| 6 | `2_2_Process_features` | — | `rectangle_weighted_mean`, demi-largeur 2 m → `infra_cyclable_2` par segment |
+| 6 | `2_2_Process_features` | 10 | `edge_join` : chaque segment prend le score de **sa propre arête** (jointure sur `u`, `v`, `key`), sans buffer → `infra_cyclable_<buffer>` par segment |
 | 7 | `3_1_Compute_index` | 4, 9, 10 | filtre des doublons parallèles (voir §4), puis min-max et calcul de l'indice |
 | 8 | `3_2_Agregated_index` | — | moyenne pondérée par la longueur → carreaux 200 m, GIREC, communes |
 

@@ -153,6 +153,124 @@ COUPURE_GIRATOIRE_ATTR = "giratoire"   # segments avec giratoire_<buffer> > 0 ->
 COUPURE_CRS = "EPSG:2056"
 
 
+# >>> TUNNELS ET FEUX (Claude, 2026-12-10)
+# Tunnels : un segment vélo dans un tunnel OSM (highway=* + tunnel=yes) ne croise
+#   aucune route -> intensité 0. Un segment est « en tunnel » si au moins
+#   COUPURE_TUNNEL_MIN_SHARE de sa longueur est à moins de COUPURE_TUNNEL_BUFFER_M
+#   du tunnel ET s'il est orienté comme lui (angle <= COUPURE_TUNNEL_MAX_ANGLE),
+#   pour écarter les rues qui passent au-dessus.
+# Feux : pour chaque branche de croisement, point de croisement = point du morceau de
+#   route le plus proche du segment vélo. Un nœud OSM avec feux (highway=traffic_signals,
+#   crossing=traffic_signals ou crossing:signals=yes) à moins de COUPURE_FEU_RAYON_M
+#   d'un de ces points -> intensité × COUPURE_FEU_FACTEUR (une seule fois par segment).
+COUPURE_OSM_FILE = "osm_raw/{territory}_network.osm"
+COUPURE_OUVRAGES_CACHE = "attributs/{territory}/topographie/osm_ouvrages_ponts_tunnels.parquet"  # partagé avec la pente (1_1)
+COUPURE_FEUX_CACHE = "attributs/{territory}/coupure/osm_feux.parquet"
+COUPURE_TUNNEL_VALUES = {"yes"}
+COUPURE_TUNNEL_BUFFER_M = 1.5
+COUPURE_TUNNEL_MIN_SHARE = 0.5
+COUPURE_TUNNEL_MAX_ANGLE = 15.0
+COUPURE_FEU_RAYON_M = 10.0
+COUPURE_FEU_FACTEUR = 0.75
+
+
+def _load_ouvrages_osm(input_file_path, territory):
+    """Ponts / tunnels OSM (même extraction et même cache que la pente en 1_1)."""
+    import sys
+    from pathlib import Path
+    import geopandas as gpd
+    cache = f"{input_file_path}/{COUPURE_OUVRAGES_CACHE.format(territory=territory)}"
+    if Path(cache).exists():
+        gdf = gpd.read_parquet(cache)
+        print(f"  Ouvrages OSM (cache) : {len(gdf):,} ways")
+        return gdf
+    step1 = str(Path(__file__).resolve().parent.parent / "Step 1")
+    if step1 not in sys.path:
+        sys.path.insert(0, step1)
+    from network_slope import load_osm_structures
+    return load_osm_structures(f"{input_file_path}/{COUPURE_OSM_FILE.format(territory=territory)}", cache)
+
+
+def load_osm_signals(osm_path, cache_path=None, *, force=False, verbose=True):
+    """Nœuds OSM avec feux : highway=traffic_signals, crossing=traffic_signals ou
+    crossing:signals=yes. Lecture en streaming des seuls nœuds. Colonnes : osm_id,
+    type_feu, geometry (EPSG:4326). Mis en cache (parquet) si cache_path est donné."""
+    import os
+    import xml.etree.ElementTree as ET
+    import geopandas as gpd
+    from shapely.geometry import Point
+    if cache_path is not None and not force and os.path.exists(cache_path):
+        gdf = gpd.read_parquet(cache_path)
+        if verbose:
+            print(f"  Feux OSM (cache) : {len(gdf):,} nœuds")
+        return gdf
+    recs, geoms = [], []
+    context = ET.iterparse(osm_path, events=("start", "end"))
+    _, root = next(context)
+    for event, elem in context:
+        if event == "start":
+            if elem.tag == "way":
+                break
+            continue
+        if elem.tag == "node":
+            tags = {t.get("k"): t.get("v") for t in elem.findall("tag")}
+            kinds = []
+            if tags.get("highway") == "traffic_signals":
+                kinds.append("highway=traffic_signals")
+            if tags.get("crossing") == "traffic_signals":
+                kinds.append("crossing=traffic_signals")
+            if tags.get("crossing:signals") == "yes":
+                kinds.append("crossing:signals=yes")
+            if kinds:
+                recs.append({"osm_id": int(elem.get("id")), "type_feu": ";".join(kinds)})
+                geoms.append(Point(float(elem.get("lon")), float(elem.get("lat"))))
+            root.clear()
+    gdf = gpd.GeoDataFrame(recs, geometry=geoms, crs="EPSG:4326")
+    if verbose:
+        print(f"  Feux OSM extraits : {len(gdf):,} nœuds")
+    if cache_path is not None:
+        os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
+        gdf.to_parquet(cache_path)
+        if verbose:
+            print(f"  Cache écrit : {cache_path}")
+    return gdf
+
+
+def _segments_en_tunnel(seg_geoms, d_seg, tunnels):
+    """Booléen par segment : au moins COUPURE_TUNNEL_MIN_SHARE de la longueur près d'un tunnel,
+    orienté comme lui."""
+    import shapely
+    n = len(seg_geoms)
+    out = np.zeros(n, dtype=bool)
+    if len(tunnels) == 0:
+        return out
+    t_geoms = np.asarray(tunnels.geometry.values)
+    i_seg, i_t = shapely.STRtree(t_geoms).query(seg_geoms, predicate="dwithin", distance=COUPURE_TUNNEL_BUFFER_M)
+    if len(i_seg) == 0:
+        return out
+    # orientation : tangente du tunnel au droit du milieu du segment
+    mid = shapely.line_interpolate_point(seg_geoms[i_seg], 0.5, normalized=True)
+    tg = t_geoms[i_t]
+    proj = shapely.line_locate_point(tg, mid)
+    q0 = shapely.line_interpolate_point(tg, np.maximum(proj - 2.0, 0.0))
+    q1 = shapely.line_interpolate_point(tg, np.minimum(proj + 2.0, shapely.length(tg)))
+    v = shapely.get_coordinates(q1) - shapely.get_coordinates(q0)
+    nv = np.linalg.norm(v, axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cos = np.abs((v * d_seg[i_seg]).sum(axis=1)) / nv
+    par = np.nan_to_num(cos, nan=0.0) >= np.cos(np.radians(COUPURE_TUNNEL_MAX_ANGLE))
+    i_seg, i_t = i_seg[par], i_t[par]
+    if len(i_seg) == 0:
+        return out
+    inside = shapely.length(shapely.intersection(seg_geoms[i_seg], shapely.buffer(t_geoms[i_t], COUPURE_TUNNEL_BUFFER_M)))
+    share = pd.Series(inside).groupby(i_seg).sum()
+    L = shapely.length(seg_geoms[share.index.to_numpy()])
+    ok = share.to_numpy() >= COUPURE_TUNNEL_MIN_SHARE * L
+    out[share.index.to_numpy()[ok]] = True
+    return out
+# <<< FIN TUNNELS ET FEUX
+
+
 def compute_coupure_intensity(classe_cycliste, n_coupures, ecart_max,
                               max_ecart=COUPURE_MAX_ECART, n_scale=COUPURE_N_SCALE):
     """Intensité de coupure (attribut défavorable, inversé dans 3_1) :
@@ -235,7 +353,8 @@ def derive_coupure(features: pd.DataFrame, ctx: dict) -> pd.DataFrame:
     cos = np.abs((d_p * d_seg[s_idx]).sum(axis=1)).round(3)
     ok = ~np.isnan(cos)
     s_idx, cls, cos = s_idx[ok], cls[ok], cos[ok]
-    pdf = pd.DataFrame({"seg": s_idx, "cls": cls, "cos": cos})
+    piece_idx = np.flatnonzero(ok)                               # >>> FEUX : indice du morceau dans parts
+    pdf = pd.DataFrame({"seg": s_idx, "cls": cls, "cos": cos, "piece": piece_idx})
 
     # --- Route du cycliste : plus colinéaire, puis plus intense ---------------
     cand = pdf[pdf["cos"] >= COUPURE_COLINEAR_MIN].sort_values(["seg", "cos", "cls"], ascending=[True, False, True])
@@ -288,6 +407,35 @@ def derive_coupure(features: pd.DataFrame, ctx: dict) -> pd.DataFrame:
         print(f"  ⚠️ colonne giratoire absente : pas de NaN près des giratoires")
     print(f"  {len(pdf):,} morceaux de route dans les rectangles | {n_gir:,} segments près d'un giratoire -> NaN")
 
+    # >>> TUNNELS ET FEUX (Claude, 2026-12-10)
+    intensity_sans_feu = intensity.copy()
+    osm_path = f"{ctx['input_file_path']}/{COUPURE_OSM_FILE.format(territory=territory)}"
+
+    # Feux : point de croisement de chaque branche = point du morceau le plus proche du segment
+    feu = np.zeros(n_seg, dtype=bool)
+    if len(cross):
+        feux = load_osm_signals(osm_path, f"{ctx['input_file_path']}/{COUPURE_FEUX_CACHE.format(territory=territory)}")
+        if len(feux):
+            feux_geoms = np.asarray(feux.to_crs(COUPURE_CRS).geometry.values)
+            cs = cross["seg"].to_numpy()
+            near = shapely.shortest_line(parts[cross["piece"].to_numpy()], seg_geoms[cs])
+            x_pts = shapely.get_point(near, 0)                    # point de croisement, sur la route croisée
+            i_x, _ = shapely.STRtree(feux_geoms).query(x_pts, predicate="dwithin", distance=COUPURE_FEU_RAYON_M)
+            feu[np.unique(cs[i_x])] = True
+    intensity = np.where(feu, intensity * COUPURE_FEU_FACTEUR, intensity)
+
+    # Tunnels : aucun croisement possible -> intensité 0 (prime sur le NaN giratoire)
+    ouv = _load_ouvrages_osm(ctx["input_file_path"], territory)
+    tunnels = ouv[(ouv["ouvrage"] == "tunnel") & ouv["valeur"].isin(COUPURE_TUNNEL_VALUES)].to_crs(COUPURE_CRS)
+    tunnel = _segments_en_tunnel(seg_geoms, d_seg, tunnels)
+    intensity[tunnel] = 0.0
+
+    _pos = np.nan_to_num(intensity_sans_feu, nan=0.0) > 0
+    print(f"  Feux : {int((feu & _pos).sum()):,} segments coupés avec feux au croisement (intensité × {COUPURE_FEU_FACTEUR}) "
+          f"sur {int(_pos.sum()):,} segments coupés | Tunnels ({len(tunnels):,} ways tunnel=yes) : "
+          f"{int(tunnel.sum()):,} segments -> intensité 0")
+    # <<< FIN TUNNELS ET FEUX
+
     return pd.DataFrame({
         out_name: intensity,                                  # intensité de coupure (défavorable)
         f"{out_name}_n": n_branch,                            # nombre de branches de croisement comptées (poids > 0)
@@ -296,6 +444,9 @@ def derive_coupure(features: pd.DataFrame, ctx: dict) -> pd.DataFrame:
         f"{out_name}_ecart": ecart,                           # écart de classe maximal (0 à 3)
         f"{out_name}_classe_cycliste": classe_cyc,            # 1, 2, 3, ou 4 hors hiérarchie
         f"{out_name}_cos_cycliste": cos_cyc,                  # colinéarité de la route retenue (NaN si hors hiérarchie)
+        f"{out_name}_sans_feux_tunnel": intensity_sans_feu,   # >>> intensité avant feux et tunnels
+        f"{out_name}_feu": feu.astype(int),                   # >>> 1 si feux à moins de 10 m d'un point de croisement
+        f"{out_name}_tunnel": tunnel.astype(int),             # >>> 1 si segment en tunnel (tunnel=yes)
     }, index=features.index)
 
 
