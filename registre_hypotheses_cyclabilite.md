@@ -90,9 +90,10 @@ Les **quantiles** de `attributes_statistics.csv` (Q25, médiane, Q75, Q95, max) 
 |---|---|---|---|---|---|---|---|---|
 | `vitesse_motorisee` | oui | + (score) | 1 | OSM `maxspeed` + règles | rect. moyenne | 2 | — | NaN |
 | `charge` | oui | − | 1 | Modèle TIM OFROU | rect. moyenne | 15 → 20 | 20 000 | 0 |
-| `eclairage` | oui | + | 1 | OSM `lit=yes` | length_ratio | 10 | — | 0 |
-| `accident` | oui | − | 1 | Accidents 2019–2023 | count | 100 | 10 | 0 |
-| `conflit_md` | non | − | 1 | Zones de conflit marche/vélo | sum | 25 | 2 | 0 |
+| `eclairage` | oui | + | 1 | Carte de pollution lumineuse GG (SITG, 2023) | edge_join (segment) | — | — | NaN |
+| `accident` | oui | − | 1 | Accidents impliquant un vélo 2021–2025 (OFROU + BAAC) | count | 100 | 10 | 0 |
+| `conflit_md` | non | − | 1 | Densités marche × vélo du Panel Lémanique, espaces partagés | edge_join (segment) | — | — | 0 (non partagé) |
+| `interaction_tram` | non | − | 1 | Rails de tram GMO + site propre OTC (SITG) | edge_join (segment) | — (5 m) | — | 0 |
 
 **Classe confort**
 
@@ -118,8 +119,9 @@ Les **quantiles** de `attributes_statistics.csv` (Q25, médiane, Q75, Q95, max) 
 |---|---|---|---|---|---|---|---|---|
 | `stationnement_velo` | non | + | 0,5 | OSM `bicycle_parking` | max | 30 | — | 0 |
 | `location` | non | + | 1 | OSM `bicycle_rental` | count | 100 | — | 0 |
-| `service_velo` | non | + | 0,5 | OSM `shop=bicycle` | count | 25 | 2 | 0 |
-| `borne_reparation` | non | + | 0,5 | OSM `bicycle_repair_station` | count | 50 | — | 0 |
+| `lieu_reparation` | non | + | 1 | OSM `shop=bicycle` + `bicycle_repair_station` | edge_join (segment) | — (portée 1 km) | — | 0 |
+| ~~`service_velo`~~ | non | + | 0,5 | OSM `shop=bicycle` | count | 25 | 2 | 0 |
+| ~~`borne_reparation`~~ | non | + | 0,5 | OSM `bicycle_repair_station` | count | 50 | — | 0 |
 
 **Légende des colonnes :**
 - **Socle :** l'attribut entre dans la classe socle F de l'indice hiérarchisé (« oui »).
@@ -153,7 +155,7 @@ Les **quantiles** de `attributes_statistics.csv` (Q25, médiane, Q75, Q95, max) 
 | `bruit` | 53,4 | 0 | 0,55 | 1 |
 | `environnement_ouvert_naturel` | 47,0 | 0,03 | 0,93 | 1 |
 | `infra_cyclable` | 42,0 | 0,3 | 0,7 | 1 |
-| `conflit_md` | 25,9 | 20 | 110 | 531 |
+| `conflit_md` (ancienne version, somme des gravités) | 25,9 | 20 | 110 | 531 |
 | `canopee` | 15,6 | 0,37 | 0,97 | 1 |
 | `temperature` (°C) | 0,6 | 33,9 | 39,7 | 47,4 |
 | `vitesse_motorisee` (score) | 0,07 | 0,9 | 1 | 1 |
@@ -303,34 +305,104 @@ Les **quantiles** de `attributes_statistics.csv` (Q25, médiane, Q75, Q95, max) 
   - pas de distinction des poids lourds ;
   - les pistes séparées voisines d'une route chargée héritent de sa charge.
 
-#### `eclairage` — éclairage public *(socle, favorable)*
-- **Source :** OSM `lit=yes`.
-- **Spatialisation :** `length_ratio` dans un buffer de 10 m, c'est-à-dire la part de la longueur éclairée.
-- **Manquant :** 0.
-- **Hypothèses :** l'éclairage améliore la sécurité et la sécurité ressentie, surtout l'hiver.
-- **Limites :** `lit` est très peu renseigné dans OSM (88,5 % de zéros). L'absence de tag ne veut pas dire « non éclairé », d'où un biais fort contre le réseau mal tagué. L'attribut est pourtant dans le socle.
-
-#### `accident` — accidents recensés *(socle, défavorable)*
-- **Source :** accidents de la circulation 2019–2023, réunis côté CH et FR (`Merged_GG_2019_2023.shp`, type de source « PA5 »). Tous les accidents sont gardés (`filtered = 1`).
-- **Spatialisation :** `count` dans un buffer de 100 m, clip à 10.
-- **Manquant :** 0.
-- **Hypothèses :** la densité d'accidents passés traduit le risque.
+#### `eclairage` — éclairage *(socle, favorable)*
+- **Depuis le 16.12.2026 :** carte de pollution lumineuse du Grand Genève (SITG, `AGGLO_VISIBILITE_ECLAIRAGE.tif`, 2023), raster de 1 m en EPSG:2056. Valeur = nombre de sources lumineuses artificielles visibles depuis chaque m², relief et obstacles compris (donnée produite pour la trame noire). Remplace complètement OSM `lit=yes` (`length_ratio` dans un buffer de 10 m, 88,5 % de zéros, l'absence de tag valant « non éclairé »).
+- **Préparation (`2_1` vélo, `eclairage_visibilite.py`), par segment :**
+  - un point tous les 2 m le long du segment, extrémités comprises ; chaque point prend le max du raster dans un carré de ±3 m (le raster est vu au sol, le cycliste passe à quelques mètres des façades) ;
+  - `eclairage_n_moy` : nombre moyen de sources visibles ; `eclairage_part` : part des points avec au moins 1 source ; `eclairage_noir_max_m` : plus long tronçon continu dans le noir ;
+  - `score_sat = min(1, log(1 + n_moy) / log(1 + 10))` : saturation à 10 sources en moyenne ;
+  - **`eclairage_score = score_sat × (1 − noir_max_m / longueur)`** (score combiné).
+- **Spatialisation (`2_2`) :** `edge_join` sur `segment_id`, `value_column = eclairage_score`, sans clip.
+- **Manquant :** NaN pour les segments entièrement hors du raster, ignorés dans l'indice.
+- **Ordres de grandeur** (zones de contrôle Plainpalais et campagne de Soral, 117 km) : 71 % des km avec une part éclairée ≥ 0,5 ; score moyen 0,60, médiane 0,71 ; score 0 sur 23 % des km, 1 sur 22 %. Calcul identique à l'exploration (écart ≤ 0,0005).
+- **Hypothèses :**
+  - l'éclairage améliore la sécurité et la sécurité ressentie, surtout l'hiver ;
+  - le nombre de sources visibles est un bon proxy de l'éclairement de la voie ;
+  - un trou noir le long du trajet pèse plus qu'un éclairage moyen faible : il est pénalisé en proportion de sa longueur.
 - **Limites :**
-  - le comptage n'est pas rapporté au trafic : les axes chargés sont pénalisés deux fois, avec `charge` ;
-  - à vérifier : l'attribut garde-t-il tous les accidents ou seulement ceux qui impliquent un vélo ?
+  - point de vue de la faune (donnée trame noire), pas du cycliste ;
+  - nombre de sources, sans intensité ni lux ;
+  - éclairage privé inclus (vitrines, enseignes, jardins) ;
+  - données de 2023 ; extinctions nocturnes non prises en compte ;
+  - paramètres (±3 m, 1 source, saturation à 10) fixés à dire d'expert, voir `Notebook/Step 4/exploration_eclairage_visibilite.ipynb`.
+
+#### `accident` — accidents impliquant un vélo *(socle, défavorable)*
+- **Source (depuis le 14.12.2026) :** couche unifiée `attributs/GG/accident/accidents_velo_GG_2021_2025.gpkg`, produite par `Notebook/Step 0/0_3_accidents_velo_unifies.ipynb`. Une ligne par accident, avec seulement l'année et la position (EPSG:2056) :
+  - **Suisse :** OFROU, accidents avec dommages corporels (`RoadTrafficAccidentLocations.json`), `AccidentInvolvingBicycle = true`, position LV95 ;
+  - **France :** BAAC (`caract` + `vehicules`), accident gardé si au moins un véhicule a `catv = 01` (bicyclette ; les VAE, `catv = 80`, ne sont pas retenus) ;
+  - **période :** 2021 à 2025 ; **emprise :** périmètre GG (`AGGLO_PERIMETRE_AVEC_LAC`) ;
+  - **pas de gravité**, pour ne pas introduire de biais entre les deux sources (toutes deux ne recensent que les accidents corporels).
+
+  Avant : `Merged_GG_2019_2023.shp`, assemblé à la main, une ligne par usager ou véhicule, tous les accidents (pas seulement vélo), très incomplet côté Ain et Nyon.
+- **Volumes :** 2 178 accidents (CH 2 060, FR 118), de 390 à 482 par an.
+- **Préparation (`2_1`) :** aucun filtre (`filtered = 1`).
+- **Spatialisation :** `count` dans un buffer de 100 m, clip à 10 (à revoir).
+- **Manquant :** 0.
+- **Hypothèses :** la densité d'accidents vélo passés traduit le risque pour le cycliste.
+- **Limites :**
+  - le comptage n'est pas rapporté au trafic (vélo ou motorisé) ; à discuter ;
   - 100 m est large pour des segments de 50 m au plus : un accident compte pour tous les segments voisins, y compris les rues parallèles ;
-  - homogénéité CH/FR des recensements à vérifier.
+  - environ 20 fois moins d'accidents côté France : en partie réel (densité de Genève), en partie lié au recensement ;
+  - la catégorie vélo de l'OFROU inclut peut-être les vélos électriques, alors que les VAE français sont exclus ;
+  - avec environ 2 200 accidents pour 610 000 segments, l'attribut pèse très peu (corrélation de 0,04 avec `classe_socle`).
 
-#### `conflit_md` — conflits marche/vélo *(défavorable)*
-- **Source :** `pedestrian_bike_conflicts` (préparé dans `0_2` à partir des espaces partagés marche/vélo), avec une gravité high = 3, medium = 2, low = 1.
-- **Spatialisation :** `sum` des gravités dans un buffer de 25 m, **clip à 2**.
-- **Manquant :** 0.
-- **Hypothèses :** le partage de l'espace avec les piétons gêne le cycliste, proportionnellement à la gravité.
+#### `conflit_md` — conflit mode doux sur les espaces partagés *(défavorable, refonte du 17.12.2026)*
+- **Source :** densités de passage du Panel Lémanique, `density_all.tif` (marche) et `density_all_bike.tif` (vélo + VAE, normalisée par usager), grille commune de 10 m, copiées dans `attributs/GG/conflit_md/`. L'ancienne version (points `pedestrian_bike_conflicts` de `0_2`, somme des gravités dans 25 m, clip à 2, saturée) est commentée dans `2_1`.
+- **Classement des densités** (`conflit_md.py`, fonction `normalise`, partagée avec `Notebook/Step 4/conflits_mode_doux_bivariee.ipynb`) :
+  - clip au P99 des pixels non nuls, échelle log sur 3 décades sous le P99, 3 classes égales (une décade par classe) ; en dessous, négligeable ;
+  - classe bivariée `vXmY` (vélo X, marche Y, 1 faible à 3 fort).
+- **Score par segment (`2_1` vélo) :**
+  - segments **non partagés** avec les piétons : **0** (pas de conflit : vrai zéro, pas une donnée manquante) ;
+  - segments **partagés** (`infra_cyclable` ∈ {`voie_mixte`, `bike_pedestrian_area`, `footway_designe`}) : moyenne, le long du segment (un point tous les 2 m), du score de la grille :
+
+    | | marche faible | marche moyenne | marche forte |
+    |---|---|---|---|
+    | vélo fort | 0 | 0,5 | 1 |
+    | vélo moyen | 0 | 0,35 | 0,7 |
+    | vélo faible | 0 | 0,1 | 0,2 |
+
+  - hors emprise des rasters : NaN (262 segments).
+- **Spatialisation (`2_2`) :** `edge_join` sur `segment_id`, `value_column = conflit_md_score`, sans clip.
+- **Ordres de grandeur :** 28 556 segments partagés (983 km) ; score > 0 sur 22 179 segments (738 km) ; score moyen 0,44 sur les partagés ; score ≥ 0,7 sur 214 km. Classe majoritaire : v3m3 pour 6 519 segments, non significatif pour 2 864.
+- **Pourquoi 0 et pas NaN hors espaces partagés :** avec `NAN_POLICY = "ignore"`, un NaN revient à imputer la moyenne des autres attributs du segment ; un espace partagé calme passerait alors devant une route identique. Le 0 laisse les deux à égalité et ne fait que pénaliser.
+- **Hypothèses :**
+  - le conflit est proportionnel à la co-présence des deux modes, et la marche forte pèse le plus (le piéton est l'usager vulnérable) ;
+  - hors espace partagé, piétons et cyclistes ne se gênent pas ;
+  - logique proche des modèles de « rencontres » (Botma, FHWA 2006), sans la largeur ni la vitesse.
 - **Limites :**
-  - avec une médiane brute de 20, un Q95 de 110 et un clip à 2, l'attribut est **saturé** : presque tous les segments non nuls valent 1 après le clip. C'est en fait un indicateur de présence ;
-  - recouvre en partie `infra_cyclable` (voie mixte, zone piétonne).
+  - densités d'un panel (environ 800 cyclistes) : peu de traces hors des centres, biais de l'échantillon ;
+  - à 10 m, le trottoir et la chaussée se mélangent : la classe d'un espace partagé peut venir du trafic voisin ;
+  - largeur de l'espace partagé non prise en compte ;
+  - seuils de classe liés au P99 : ils bougent si les rasters sont recalculés ;
+  - environ 97 % des km valent 0 : l'attribut ne départage que les espaces partagés ;
+  - double comptage avec `infra_cyclable`, qui pénalise déjà ces trois aménagements : poids modéré, hors socle.
 
-  Le clip est à revoir, par exemple vers le Q75 (48) ou le Q95 (110).
+#### `interaction_tram` — partage de la chaussée avec le tram *(défavorable, ajout du 14.12.2026)*
+- **Source :** `GMO_GRAPHE_FERROVIAIRE_REGION.gpkg` (SITG), `type_voie` ∈ {`Tramway`, `Tram`}, `statut = Existant` : 79,5 km de rails, y compris le tronçon de Moillesulaz à Annemasse, côté France.
+- **Préparation (`2_1` vélo, `tram_interaction.py`), par segment :**
+  - **ratio** : part de la longueur à moins de 5 m d'un rail. Le rail est en médiane à 4,6 m de l'axe OSM de la route, d'où 5 m et pas moins. Mis à 0 pour les aménagements séparés (`piste_cyclable`, `voie_mixte`, `footway_designe`, highway `cycleway`/`footway`/`path`) ;
+  - **croisement** : le segment coupe un rail au sol (`pos_sol = Au sol`) avec un angle d'au moins 30°, hors pont ou tunnel OSM du réseau vélo (cache des ouvrages de la pente) ;
+  - **score** = max(ratio, 0,5 si croisement).
+- **Site propre (16.12.2026) :** couche `OTC_AMENAG_TRANSPORT_COLLECTIF.gpkg` (SITG, Office cantonal des transports), lignes `TRAMS = OUI` tracées sur les rails. Depuis le 17.12.2026, `2_1` réunit à la lecture (`SITE_PROPRE_PATHS`, liste de couches passée à `load_site_propre`) la couche OTC et un complément saisi à la main dans QGIS sur les rails GMO, d'après Street View (`tram_site_propre_complement.gpkg`, 12 tronçons, 4,2 km de rails entre Moillesulaz et Annemasse, dont 4,1 km `infranchissable-physique` et 0,1 km `franchissable`). Les noms de champs sont normalisés (espaces, casse) et le champ `SOURCE` indique la couche d'origine ; une modification du complément est prise en compte au run suivant.
+  - les rails sont découpés en morceaux de 2 m ; chacun prend la `DELIMITATION` de la ligne OTC la plus proche (à moins de 2 m, parallèle à 30° près) ;
+  - un rail est **en site propre** si `DELIMITATION` ∈ {`infranchissable`, `infranchissable-marquage`, `infranchissable-physique`} **et** `VELOS = NON` (les voies TC ouvertes aux vélos restent pénalisées) ;
+  - le **ratio** n'est calculé qu'avec les rails partagés : `franchissable`, NaN et rails non couverts par la couche ;
+  - les **croisements** restent comptés sur tous les rails, site propre compris : le cycliste traverse les rails au carrefour.
+  - Répartition des 79,5 km de rails (avec le complément) : site propre 61,9 km (physique 46,7, marquage 15,6), franchissable 14,0, non couverts 3,2 (trous aux carrefours et quelques tronçons du centre). Avec la couche OTC seule : site propre 58,0, non couverts 7,1.
+- **Spatialisation (`2_2`) :** `edge_join` sur `segment_id`, `value_column = interaction_tram_score`.
+- **Manquant :** 0 (hors des rues à tram).
+- **Ordres de grandeur :** 1 255 segments avec un score > 0 (environ 30 km, un segment par sens), dont 613 croisements retenus ; score moyen parmi eux 0,64. Avec la couche OTC seule : 1 355 segments, environ 34 km ; sans site propre : 1 891 segments, environ 50 km, score moyen 0,70.
+- **Sensibilité au buffer** (`Notebook/Step 4/sensibilite_interaction_tram.ipynb`, avec site propre) : segments avec un score > 0 de 1 065 (3 m) à 1 621 (7 m), soit 25 à 41 km ; le saut le plus fort est entre 3 et 4 m (axes dont la ligne OSM est à 3–4 m des rails) ; au-delà de 5 m entrent surtout des routes principales, mais aussi de plus en plus de `cycleway` et `footway`.
+- **Hypothèses :**
+  - rouler sur une chaussée avec des rails (et les traverser) est un risque pour le cycliste ; une piste séparée le long du tram ne l'est pas ;
+  - un tram en site propre délimité par une bordure ou une ligne continue ne partage pas la chaussée avec le cycliste (vérifié sur Street View pour le marquage) ;
+  - une traversée pèse la moitié d'un segment entièrement le long des rails.
+- **Limites :**
+  - la couche OTC ne couvre que le canton : le tronçon Moillesulaz–Annemasse est complété à la main (Street View, 17.12.2026), à mettre à jour si l'aménagement change ; le prolongement de la ligne 17 au-delà du Parc Montessuit (statut `Construction` dans la couche GMO de novembre 2025) n'est pas pris en compte ;
+  - un site propre « marquage » laisse le cycliste à environ 1 m du rail et du tram, sans séparation physique ;
+  - une traversée au carrefour compte pour les deux segments qui s'y rejoignent ;
+  - pas de pondération par l'angle de traversée (un croisement en biais est plus dangereux) ;
+  - pas de distinction des points durs (aiguillages, courbes, arrêts) ni de la fréquence des trams.
 
 ### Classe confort
 
@@ -461,13 +533,33 @@ Les **quantiles** de `attributes_statistics.csv` (Q25, médiane, Q75, Q95, max) 
 - **Manquant :** 0.
 - **Limites :** une station de vélopartage et un loueur commercial sont traités de la même façon ; 99,6 % de zéros.
 
-#### `service_velo` — magasins et ateliers vélo *(favorable, poids 0,5)*
+#### `lieu_reparation` — lieux de réparation *(favorable, ajout du 15.12.2026)*
+- **Remplace** `service_velo` et `borne_reparation` (à passer en `include_in_index_GG = False`), qui avaient chacun 99,9 % de zéros.
+- **Source :** `osm_attributes.gpkg`, couches `service_velo` (`shop=bicycle`, 99 magasins, sauf `service:bicycle:repair=no`) et `borne_reparation` (`amenity=bicycle_repair_station`, 44 bornes).
+- **Préparation (`2_1` vélo, `lieu_reparation.py`), par segment :** pour chaque type de lieu, distance euclidienne entre le segment et le lieu le plus proche ; score = max sur les types de `poids × f(d)` :
+  - poids : magasin 1, borne 1 (une borne est moins complète, mais ouverte 24 h/24) ;
+  - `f` linéaire (par défaut) : `1 − d / 1000 m`, 0 au-delà de 1 km ;
+  - option exponentielle dans `2_1` : `exp(−d / TAU_M)`, `TAU_M = 333 m`, 0 au-delà de 1 km.
+- **Spatialisation (`2_2`) :** `edge_join` sur `segment_id`, `value_column = lieu_reparation_score`, sans clip.
+- **Manquant :** 0.
+- **Ordres de grandeur :** score > 0 sur 14,2 % des km (moyenne parmi eux 0,48 en linéaire, 0,29 en exponentiel). Avec l'ancien comptage, 0,1 % des km étaient à moins de 25 m d'un lieu, 0,5 % à moins de 100 m.
+- **Hypothèses :**
+  - la proximité d'un lieu de réparation rend un itinéraire plus attractif, jusqu'à un détour d'environ 1 km ;
+  - seul le lieu le plus proche compte (pas d'addition) ;
+  - un magasin et une borne se valent.
+- **Limites :**
+  - distance à vol d'oiseau, pas sur le réseau ;
+  - pas d'horaires d'ouverture ;
+  - dépend de la complétude d'OSM (bornes surtout) ;
+  - portée et décroissance fixées à dire d'expert.
+
+#### ~~`service_velo`~~ — magasins et ateliers vélo *(remplacé par `lieu_reparation` le 15.12.2026)*
 - **Source :** OSM `shop=bicycle`.
 - **Spatialisation :** `count` dans un buffer de 25 m, clip à 2.
 - **Manquant :** 0.
 - **Limites :** un buffer de 25 m est très local ; 99,9 % de zéros.
 
-#### `borne_reparation` — bornes de réparation *(favorable, poids 0,5)*
+#### ~~`borne_reparation`~~ — bornes de réparation *(remplacé par `lieu_reparation` le 15.12.2026)*
 - **Source :** OSM `amenity=bicycle_repair_station`.
 - **Spatialisation :** `count` dans un buffer de 50 m.
 - **Manquant :** 0.
@@ -476,14 +568,13 @@ Les **quantiles** de `attributes_statistics.csv` (Q25, médiane, Q75, Q95, max) 
 ---
 
 ## 4. Points d'attention qui ressortent du registre
-1. **Les tags OSM peu renseignés pèsent dans le socle.** `eclairage` assimile « non tagué » à « absent » (`revetement` corrigé le 10.12 par imputation selon `tracktype` et `highway`). À compenser par une imputation selon le type de route, ou à sortir du socle.
-2. **Sommes de lignes sensibles au nombre de voies.** `conflit_md` additionne des valeurs de lignes voisines. `edge_join` ou `length_ratio` seraient plus robustes.
+1. **Les tags OSM peu renseignés pèsent dans le socle.** Corrigé pour `revetement` (imputation selon `tracktype` et `highway`, 10.12) et pour `eclairage` (carte de pollution lumineuse à la place d'OSM, 16.12).
+2. **Sommes de lignes sensibles au nombre de voies.** Corrigé pour `conflit_md` (passé en `edge_join` le 17.12).
 3. **Clips à revoir :**
-   - `conflit_md` (2, attribut saturé) ;
    - `pente` : à fixer vers 15 % (pente recalculée sur le MNT le 09.12) ;
-   - `amenite` (4) et `accident` (10) sont à confronter aux Q95 (2 et 3).
+   - `amenite` (4) est à confronter à son Q95 (2) ; `accident` (10) est à revoir avec la nouvelle couche vélo 2021–2025.
 4. **Double comptage possible :**
-   - `charge` et `accident` (axes chargés) ;
+   - `charge` et `accident` (axes chargés, comptage non rapporté au trafic) ;
    - `charge`, `bruit` et `air` (trafic) ;
    - `conflit_md` et `infra_cyclable` (espaces partagés) ;
    - `environnement_ouvert_naturel` et `alentours`.
